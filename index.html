@@ -57,6 +57,7 @@ textarea{min-height:110px}
       <button id="t1" class="on" onclick="tab(1)">News</button>
       <button id="t2" onclick="tab(2)">Sub categories</button>
       <button id="t3" onclick="tab(3)">Shorts</button>
+      <button id="t4" onclick="tab(4)">Approval <span id="apN"></span></button>
     </div>
     <div id="msg" class="msg"></div>
 
@@ -109,6 +110,10 @@ textarea{min-height:110px}
       </div>
       <div id="subList"></div>
     </section>
+    <section id="p4" class="hide">
+      <div class="card"><b>Users e moklela news / reel</b><div class="meta">Approve karo to j app ma live thashe. Reject karo to nahi dekhay.</div><div class="row"><button class="gold" onclick="load()">Refresh</button></div></div>
+      <div id="apList"></div>
+    </section>
   </main>
 </div>
 
@@ -128,7 +133,7 @@ firebase.initializeApp(firebaseConfig);
 window.addEventListener("error",e=>{var m=document.getElementById("loginMsg");m.className="msg err";m.textContent="Error: "+e.message+" - file https link thi kholo.";});
 const auth = firebase.auth(), db = firebase.firestore();
 const $ = id => document.getElementById(id);
-let cats = [], subs = [], posts = [], shorts = [], editId = null;
+let cats = [], subs = [], posts = [], shorts = [], subm = [], editId = null, subErr = '';
 
 function show(el, m, ok){ el.className = 'msg ' + (ok ? 'ok' : 'err'); el.textContent = m; }
 function note(m, ok=true){ show($('msg'), m, ok); setTimeout(()=>$('msg').className='msg', 3500); }
@@ -157,7 +162,7 @@ function login(){
 }
 function logout(){ auth.signOut(); }
 function tab(n){
-  [1,2,3].forEach(k=>{ $('p'+k).classList.toggle('hide', n!==k); $('t'+k).classList.toggle('on', n===k); });
+  [1,2,3,4].forEach(k=>{ $('p'+k).classList.toggle('hide', n!==k); $('t'+k).classList.toggle('on', n===k); });
 }
 
 async function load(){
@@ -166,12 +171,17 @@ async function load(){
     subs = (await db.collection('subcategories').get()).docs.map(d=>({id:d.id,...d.data()}));
     posts = (await db.collection('posts').orderBy('createdAt','desc').get()).docs.map(d=>({id:d.id,...d.data()}));
     shorts = (await db.collection('shorts').orderBy('createdAt','desc').get()).docs.map(d=>({id:d.id,...d.data()}));
+    subErr = '';
+    try{
+      subm = (await db.collection('submissions').where('status','==','pending').get()).docs.map(d=>({id:d.id,...d.data()}));
+      subm.sort((a,b)=>((b.createdAt&&b.createdAt.toMillis?b.createdAt.toMillis():0)-(a.createdAt&&a.createdAt.toMillis?a.createdAt.toMillis():0)));
+    }catch(e){ subm = []; subErr = e.message || String(e); }
   }catch(e){ note('Data load na thayo: ' + e.message, false); return; }
   const opts = cats.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('');
   const keep = $('cat').value; $('cat').innerHTML = opts; if (keep) $('cat').value = keep;
   $('scCat').innerHTML = opts;
   $('shCat').innerHTML = '<option value="">- None -</option>' + opts;
-  fillSubs(); renderPosts(); renderSubs(); renderShorts();
+  fillSubs(); renderPosts(); renderSubs(); renderShorts(); renderSubm();
 }
 function fillSubs(sel){
   const list = subs.filter(s=>s.categoryId===$('cat').value);
@@ -264,6 +274,42 @@ function renderSubs(){
     return `<div class="card item"><div style="flex:1"><h3>${esc(s.name)}</h3><div class="meta">${esc(c?c.name:'')}</div></div>
       <button class="del" onclick="delSub('${s.id}')">Delete</button></div>`;
   }).join('') : '<div class="card">Haji koi sub category nathi.</div>';
+}
+
+function renderSubm(){
+  if (subErr) { $('apN').textContent = '(!)'; $('apList').innerHTML = '<div class="card" style="color:#b3261e">Approval load na thayu: ' + esc(subErr) + '</div>'; return; }
+  $('apN').textContent = subm.length ? '(' + subm.length + ')' : '';
+  $('apList').innerHTML = subm.length ? subm.map(s=>{
+    const c = cats.find(x=>x.id===s.categoryId);
+    const link = s.url ? `<div class="meta"><a href="${esc(s.url)}" target="_blank" rel="noopener">Link kholo</a></div>` : '';
+    const img = s.imageUrl ? `<img src="${esc(s.imageUrl)}" alt="" style="max-width:100%;border-radius:8px;margin-top:8px">` : '';
+    return `<div class="card">
+      <div class="meta">${s.kind==='reel'?'REEL':'NEWS'} / ${esc(c?c.name:'')}</div>
+      <h3 style="margin:4px 0">${esc(s.title)}</h3>
+      <div style="white-space:pre-wrap">${esc(s.description||'')}</div>
+      ${link}${img}
+      <div class="meta" style="margin-top:8px">Naam: ${esc(s.name)} / Mobile: <a href="tel:${esc(s.mobile)}">${esc(s.mobile)}</a></div>
+      <div class="row"><button class="gold" onclick="approveSub('${s.id}')">Approve</button><button class="del" onclick="rejectSub('${s.id}')">Reject</button></div>
+    </div>`;
+  }).join('') : '<div class="card">Koi pending nathi.</div>';
+}
+async function approveSub(id){
+  const s = subm.find(x=>x.id===id); if(!s) return;
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  try{
+    if (s.kind==='reel'){
+      await db.collection('shorts').add({title:s.title, url:s.url||'', type:vidType(s.url||''), categoryId:s.categoryId||'', byName:s.name, status:'approved', likes:0, createdAt:ts});
+    } else {
+      await db.collection('posts').add({title:s.title, description:s.description||'', imageUrl:s.imageUrl||'', images:s.imageUrl||'', videoUrl:s.url||'', videoType:vidType(s.url||''), categoryId:s.categoryId||'', subCategoryId:'', byName:s.name, status:'approved', createdAt:ts});
+    }
+    await db.collection('submissions').doc(id).update({status:'approved'});
+    note('Approve thayu - have app ma live che.'); load();
+  }catch(e){ note('Approve na thayu: ' + e.message, false); }
+}
+async function rejectSub(id){
+  if (!(await ask('Aa reject karvu che?'))) return;
+  try{ await db.collection('submissions').doc(id).update({status:'rejected'}); note('Reject thayu.'); load(); }
+  catch(e){ note('Reject na thayu: ' + e.message, false); }
 }
 </script>
 </body>
